@@ -1,6 +1,12 @@
 package io.nestnas.app;
 
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -46,8 +52,18 @@ import java.security.cert.X509Certificate;
  * "Android app" QR code in Connect & security (or typing the address); the app then trusts that
  * NAS's own certificate, so nothing has to be installed in Android's settings.
  */
-public class MainActivity extends Activity {
-    private static final int PICK_FILES = 1;
+public class MainActivity extends ComponentActivity {
+    private final ActivityResultLauncher<Intent> filePicker = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            r -> onFilesPicked(r.getResultCode(), r.getData()));
+    private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackPressed() {
+            if (fullVideo != null) hideFullVideo();
+            else if (web != null && web.canGoBack()) web.goBack();
+            else finish();
+        }
+    };
     private static final int BG = Color.parseColor("#05080c");
     private static final int INK = Color.parseColor("#e8f1f8");
     private static final int MUTE = Color.parseColor("#8aa0b2");
@@ -78,6 +94,8 @@ public class MainActivity extends Activity {
         if (base == null) showSetup();
         else showWeb();
         if (web != null && state != null) web.restoreState(state);
+        getOnBackPressedDispatcher().addCallback(this, back);
+        updateBack();
         if (state == null) handleLink(getIntent());
     }
 
@@ -170,6 +188,7 @@ public class MainActivity extends Activity {
         }
         CookieManager.getInstance().removeAllCookies(null);
         showSetup();
+        updateBack();
     }
 
     // ---------- pairing screen ----------
@@ -279,6 +298,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) {
+                updateBack();
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 Uri b = Uri.parse(base);
@@ -318,7 +342,7 @@ public class MainActivity extends Activity {
                 Intent i = p.createIntent();
                 if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try {
-                    startActivityForResult(i, PICK_FILES);
+                    filePicker.launch(i);
                 } catch (ActivityNotFoundException e) {
                     fileCallback = null;
                     cb.onReceiveValue(null);
@@ -331,6 +355,7 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url, ua, disposition, mime, length) -> Downloader.start(this, url, disposition, mime, ca));
         setContentView(web);
         web.loadUrl(base + "/");
+        updateBack();
     }
 
     // ---------- full screen video ----------
@@ -345,19 +370,23 @@ public class MainActivity extends Activity {
         view.setBackgroundColor(Color.BLACK);
         ((FrameLayout) getWindow().getDecorView()).addView(view, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        bars.hide(WindowInsetsCompat.Type.systemBars());
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        updateBack();
     }
 
     private void hideFullVideo() {
         if (fullVideo == null) return;
         ((FrameLayout) getWindow().getDecorView()).removeView(fullVideo);
         fullVideo = null;
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                .show(WindowInsetsCompat.Type.systemBars());
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         fullVideoDone.onCustomViewHidden();
         fullVideoDone = null;
+        updateBack();
     }
 
     private void showProblem(String msg) {
@@ -373,10 +402,8 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    @Override
-    protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        if (req != PICK_FILES || fileCallback == null) return;
+    private void onFilesPicked(int res, Intent data) {
+        if (fileCallback == null) return;
         Uri[] out = null;
         if (res == RESULT_OK && data != null) {
             ClipData clip = data.getClipData();
@@ -391,11 +418,8 @@ public class MainActivity extends Activity {
         fileCallback = null;
     }
 
-    @Override
-    public void onBackPressed() {
-        if (fullVideo != null) hideFullVideo();
-        else if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+    private void updateBack() {
+        back.setEnabled(fullVideo != null || (web != null && web.canGoBack()));
     }
 
     private void alert(String title, String msg) {
